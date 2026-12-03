@@ -5,6 +5,7 @@ Semantica Explorer session helpers.
 import base64
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -69,6 +70,10 @@ class GraphSession:
         self._graph_revision: int = 0
         self._cached_embeddings: Optional[Dict[str, List[float]]] = None
         self._cached_graph_revision: int = -1
+        # Absolute path of the file this session was loaded from (None when the
+        # session was created in memory). Enables POST /api/graph/save to write
+        # the live graph back to its source (P0 persistence).
+        self.source_path: Optional[str] = None
         self.rebuild_search_index()
         if persistence_adapter is not None:
             self.attach_persistence(persistence_adapter)
@@ -100,7 +105,9 @@ class GraphSession:
     def from_file(cls, path: str) -> "GraphSession":
         graph = ContextGraph()
         graph.load_from_file(path)
-        return cls(graph)
+        session = cls(graph)
+        session.source_path = os.path.abspath(path)
+        return session
 
     @staticmethod
     def _encode_cursor(value: str) -> str:
@@ -228,9 +235,17 @@ class GraphSession:
     def provenance_manager(self) -> Any:
         with self._lock:
             if self._provenance_manager is None:
+                # P1: default provenance storage to the graph's own directory so
+                # admin-edit provenance survives restarts even without
+                # SEMANTICA_PROVENANCE_DB / EXPLORER_PROVENANCE_DB set.
+                storage_path = self._provenance_storage_path
+                if storage_path is None and self.source_path:
+                    storage_path = os.path.join(
+                        os.path.dirname(self.source_path), "provenance.db"
+                    )
                 from ..provenance import ProvenanceManager
                 self._provenance_manager = ProvenanceManager(
-                    storage_path=self._provenance_storage_path
+                    storage_path=storage_path
                 )
             return self._provenance_manager
 
@@ -358,6 +373,7 @@ class GraphSession:
         limit: int = 100,
         cursor: Optional[str] = None,
         bbox: Optional[tuple[float, float, float, float]] = None,
+        include_inactive: bool = False,
     ) -> tuple[list[dict[str, Any]], int, Optional[str]]:
         with self._lock:
             node_ids: Iterable[str]
@@ -375,6 +391,10 @@ class GraphSession:
             filtered_ids: List[str] = []
             normalized_by_id: Dict[str, Dict[str, Any]] = {}
             for node_id in node_ids:
+                # B1: soft-deleted (retracted) nodes stay in the graph for
+                # history — the default listing means the active view.
+                if not include_inactive and self.graph.is_retracted(node_id):
+                    continue
                 raw = self.graph.find_node(node_id)
                 if raw is None:
                     continue
@@ -405,16 +425,22 @@ class GraphSession:
         search: Optional[str] = None,
         skip: int = 0,
         limit: int = 100,
+        include_inactive: bool = False,
     ) -> tuple[list[dict[str, Any]], int]:
         page, total, _ = self.paginate_nodes(
             node_type=node_type,
             search=search,
             skip=skip,
             limit=limit,
+            include_inactive=include_inactive,
         )
         return page, total
 
-    def iter_nodes(self, node_type: Optional[str] = None) -> Iterator[Dict[str, Any]]:
+    def iter_nodes(
+        self,
+        node_type: Optional[str] = None,
+        include_inactive: bool = False,
+    ) -> Iterator[Dict[str, Any]]:
         """Yield matching nodes one at a time, in the same order as ``paginate_nodes``.
 
         ``paginate_nodes`` normalizes and holds the entire matching set before it
@@ -441,6 +467,8 @@ class GraphSession:
             with self._lock:
                 raw = self.graph.find_node(node_id)
             if raw is None:
+                continue
+            if not include_inactive and self.graph.is_retracted(node_id):
                 continue
             yield self.normalize_node(raw)
 
@@ -534,9 +562,9 @@ class GraphSession:
         )
         return page, total
 
-    def get_neighbors(self, node_id: str, depth: int = 1) -> List[Dict[str, Any]]:
+    def get_neighbors(self, node_id: str, depth: int = 1, direction: str = "outgoing") -> List[Dict[str, Any]]:
         with self._lock:
-            return self.graph.get_neighbors(node_id, hops=depth)
+            return self.graph.get_neighbors(node_id, hops=depth, direction=direction)
 
     def rebuild_search_index(self) -> None:
         with self._lock:

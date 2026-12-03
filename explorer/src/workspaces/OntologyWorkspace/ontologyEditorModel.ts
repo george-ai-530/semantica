@@ -3,6 +3,8 @@ export type EditorEntityType = "ontology" | "class" | "property" | "external";
 export type RegistryEntry = {
   uri: string;
   name: string;
+  /** /api/ontology/registry payload: disabled/empty ontologies sort last. */
+  enabled?: boolean;
 };
 
 export const ONTOLOGY_MINIMAP_THEME = {

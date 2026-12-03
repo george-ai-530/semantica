@@ -2,7 +2,7 @@ import type { CSSProperties, ReactNode } from "react";
 
 type SurfaceTone = "default" | "subtle" | "accent";
 type SurfacePadding = "default" | "tight" | "none";
-type ChipTone = "default" | "warm" | "success";
+type ChipTone = "default" | "warm" | "success" | "subtle";
 
 function cx(...parts: Array<string | false | null | undefined>) {
   return parts.filter(Boolean).join(" ");
